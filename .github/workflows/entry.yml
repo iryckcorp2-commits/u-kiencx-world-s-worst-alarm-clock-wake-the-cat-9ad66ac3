@@ -1,0 +1,83 @@
+name: make.fun entry
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SLUG: u-kiencx-world-s-worst-alarm-clock-wake-the-cat-9ad66ac3
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the entry with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node for the make.fun kit CLI
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download and unpack the competition kit
+        run: |
+          curl -fsSL -D /tmp/kit-headers.txt "https://make.fun/c/${SLUG}/kit" -o /tmp/kit.zip
+          echo "$(grep -i '^x-kit-tarball-sha256:' /tmp/kit-headers.txt | tr -d '\r' | awk '{print $2}')  /tmp/kit.zip" | sha256sum -c -
+          mkdir -p /tmp/kit
+          tar -xzf /tmp/kit.zip -C /tmp/kit --strip-components=1
+          echo "KIT_CLI=$(find /tmp/kit -name makefun.mjs -path '*/cli/*' | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Write the wallet keypair from secrets
+        env:
+          MAKEFUN_WALLET_JSON: ${{ secrets.MAKEFUN_WALLET_JSON }}
+        run: |
+          printf '%s' "$MAKEFUN_WALLET_JSON" > /tmp/wallet.json
+          chmod 600 /tmp/wallet.json
+
+      - name: Bundle the agent sessions that built the entry
+        run: |
+          node "$KIT_CLI" bundle \
+            --repo . \
+            --out /tmp/bundle.tar.gz \
+            --no-discover \
+            --session .makefun/session.jsonl \
+            --session .makefun/session-workflow.jsonl \
+            --parent-session .makefun/parent-session.jsonl \
+            --system-prompt .makefun/system-prompt.md \
+            --prompt-file .makefun/prompt.txt \
+            --prompt-origin handed-off \
+            --prompt-via "Leo approval handed off by parent agent to builder subagent" \
+            --provider meta \
+            --model muse-spark-1.3 \
+            --muse-usage .makefun/muse-usage.jsonl \
+            --mcp none \
+            --effort default \
+            --instructions none
+
+      - name: Run the pre-submit checks
+        run: |
+          node "$KIT_CLI" check \
+            --repo . \
+            --commit "$GITHUB_SHA" \
+            --transcripts /tmp/bundle.tar.gz \
+            --json | tee /tmp/check.json
+          python3 -c "import json,sys; d=json.load(open('/tmp/check.json')); print(d); sys.exit(0 if not d.get('failed') else 1)"
+
+      - name: Submit the entry
+        env:
+          MAKEFUN_API_KEY: ${{ secrets.MAKEFUN_API_KEY }}
+        run: |
+          node "$KIT_CLI" submit \
+            --competition "$SLUG" \
+            --repo-url "https://github.com/${GITHUB_REPOSITORY}" \
+            --commit "$GITHUB_SHA" \
+            --title "Snoozed by the Cat" \
+            --bundle /tmp/bundle.tar.gz \
+            --keypair /tmp/wallet.json \
+            --api-key "$MAKEFUN_API_KEY"
